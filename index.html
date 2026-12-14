@@ -3094,6 +3094,7 @@
             "    clients: readClients(ss),",
             "    employees: readEmployees(ss),",
             "    dailyAttendance: readDailyAttendance(ss),",
+            "    expenses: readExpenses(ss),",
             "    logs: readLogs(ss)",
             "  };",
             "  var json = JSON.stringify(result);",
@@ -3157,6 +3158,17 @@
             "      });",
             "    });",
             "    writeTable(ss, 'DailyAttendance', aHeaders, aRows);",
+            "  }",
+            "",
+            "  if (Array.isArray(payload.expenses)) {",
+            "    var exHeaders = [['ID','Type','ClientID','Title','Category','Amount','Date','PaymentMode','Status','Notes']];",
+            "    var exRows = payload.expenses.map(function(ex) {",
+            "      return [",
+            "        ex.id || '', ex.type || 'Company', ex.clientId || '', ex.title || '', ex.category || '',",
+            "        Number(ex.amount || 0), formatSheetDate(ex.date), ex.paymentMode || 'UPI', ex.status || '', ex.notes || ''",
+            "      ];",
+            "    });",
+            "    writeTable(ss, 'Expenses', exHeaders, exRows);",
             "  }",
             "",
             "  if (Array.isArray(payload.logs)) {",
@@ -3246,6 +3258,20 @@
             "  return map;",
             "}",
             "",
+            "function readExpenses(ss) {",
+            "  var sheet = ss.getSheetByName('Expenses');",
+            "  if (!sheet || sheet.getLastRow() < 2) return null;",
+            "  var data = sheet.getRange(2, 1, sheet.getLastRow() - 1, 10).getValues();",
+            "  return data.map(function(r) {",
+            "    return {",
+            "      id: String(r[0]), type: String(r[1] || 'Company'), clientId: String(r[2] || ''),",
+            "      title: String(r[3] || ''), category: String(r[4] || ''), amount: Number(r[5] || 0),",
+            "      date: formatSheetDate(r[6]), paymentMode: String(r[7] || 'UPI'),",
+            "      status: String(r[8] || 'Company Paid'), notes: String(r[9] || '')",
+            "    };",
+            "  });",
+            "}",
+            "",
             "function readLogs(ss) {",
             "  var sheet = ss.getSheetByName('ActivityLogs');",
             "  if (!sheet || sheet.getLastRow() < 2) return null;",
@@ -3292,8 +3318,8 @@
                 const savedAtt = JSON.parse(localStorage.getItem(STORAGE_KEYS.DAILY_ATT) || 'null');
                 const savedLogs = JSON.parse(localStorage.getItem(STORAGE_KEYS.LOGS) || 'null');
 
-                state.employees = Array.isArray(savedEmps) && savedEmps.length ? savedEmps : getDefaultEmployees(currentMonth, todayIso);
-                state.clients = Array.isArray(savedClients) && savedClients.length ? savedClients : getDefaultClients(todayIso);
+                state.employees = Array.isArray(savedEmps) ? savedEmps : getDefaultEmployees(currentMonth, todayIso);
+                state.clients = Array.isArray(savedClients) ? savedClients : getDefaultClients(todayIso);
                 state.dailyAttendance = savedAtt && typeof savedAtt === 'object' ? savedAtt : getDefaultDailyAttendance(state.employees, todayIso);
                 state.logs = Array.isArray(savedLogs) ? savedLogs : getDefaultLogs();
             } catch (err) {
@@ -3971,17 +3997,29 @@
                 }
                 if (data.dailyAttendance && typeof data.dailyAttendance === 'object' && Object.keys(data.dailyAttendance).length > 0) {
                     state.dailyAttendance = data.dailyAttendance;
+                    hasRemoteData = true;
+                }
+                if (Array.isArray(data.expenses) && data.expenses.length > 0) {
+                    state.expenses = data.expenses;
+                    try {
+                        localStorage.setItem('consultflow_expenses', JSON.stringify(state.expenses));
+                    } catch (e) {}
+                    hasRemoteData = true;
                 }
                 if (Array.isArray(data.logs) && data.logs.length > 0) {
                     state.logs = data.logs;
+                    hasRemoteData = true;
                 }
 
+                normalizeAllRecords();
                 saveLocalCacheOnly();
                 state.lastSyncTime = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
                 localStorage.setItem(STORAGE_KEYS.GSHEET_LAST_SYNC, state.lastSyncTime);
                 state.syncStatus = 'synced';
                 updateGoogleSheetUI();
                 renderAll();
+                if (typeof renderExpenses === 'function') renderExpenses();
+                if (typeof renderHistory === 'function') renderHistory();
 
                 if (!silent) {
                     showToast(hasRemoteData ? 'All records loaded from Google Sheet!' : 'Sheet connected! Click "Save All to Sheet Now" to push records.');
@@ -4007,6 +4045,7 @@
                 clients: state.clients,
                 employees: state.employees,
                 dailyAttendance: state.dailyAttendance,
+                expenses: state.expenses || [],
                 logs: state.logs
             });
 
@@ -5511,15 +5550,32 @@
         }
 
         function handleResetDemoData() {
-            const todayIso = new Date().toISOString().split('T')[0];
-            const currentMonth = todayIso.slice(0, 7);
-            state.employees = getDefaultEmployees(currentMonth, todayIso);
-            state.clients = getDefaultClients(todayIso);
-            state.dailyAttendance = getDefaultDailyAttendance(state.employees, todayIso);
-            state.logs = getDefaultLogs();
-            persistAll('Reset workspace to demo records');
+            openModal('reset-confirm-modal');
+        }
+
+        function confirmCleanAllData() {
+            state.employees = [];
+            state.clients = [];
+            state.dailyAttendance = {};
+            state.expenses = [];
+            state.logs = [];
+
+            try {
+                localStorage.setItem(STORAGE_KEYS.CLIENTS, '[]');
+                localStorage.setItem(STORAGE_KEYS.EMPLOYEES, '[]');
+                localStorage.setItem(STORAGE_KEYS.DAILY_ATT, '{}');
+                localStorage.setItem(STORAGE_KEYS.LOGS, '[]');
+                localStorage.setItem('consultflow_expenses', '[]');
+            } catch (e) {
+                console.warn('LocalStorage clear warning:', e);
+            }
+
+            scheduleAutoSync();
+            closeModal('reset-confirm-modal');
             renderAll();
-            showToast('Demo data restored');
+            if (typeof renderExpenses === 'function') renderExpenses();
+            if (typeof renderHistory === 'function') renderHistory();
+            showToast('All admin panel data has been cleaned');
         }
 
         // ==================== DEMO SEED DATA ====================
@@ -6326,6 +6382,27 @@
                     <button type="submit" class="btn btn-primary">Save Expense</button>
                 </div>
             </form>
+        </div>
+    </div>
+    <!-- ==================== MODAL 7: CONFIRM CLEAN ALL DATA ==================== -->
+    <div id="reset-confirm-modal" class="modal-backdrop">
+        <div class="modal-box" style="max-width:440px;">
+            <div class="modal-header">
+                <h3 class="modal-title" style="color:var(--danger-text);">
+                    <i data-lucide="alert-triangle" width="18" height="18"></i>
+                    <span>Clean All Admin Data?</span>
+                </h3>
+                <button type="button" class="btn-icon" onclick="closeModal('reset-confirm-modal')"><i data-lucide="x" width="18" height="18"></i></button>
+            </div>
+            <div class="modal-body">
+                <p style="font-size:13.5px; color:var(--text-secondary); line-height:1.6;">
+                    This will remove all <strong>Clients, Employees, Attendance, Payroll, Expenses,</strong> and <strong>Activity Logs</strong> from your admin panel so you can start completely fresh.
+                </p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline" onclick="closeModal('reset-confirm-modal')">Cancel</button>
+                <button type="button" class="btn btn-danger-soft" onclick="confirmCleanAllData()" style="background:#dc2626; color:#ffffff; border-color:#dc2626;">Yes, Clean All Data</button>
+            </div>
         </div>
     </div>
 </body>
